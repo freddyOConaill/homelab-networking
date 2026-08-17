@@ -1,0 +1,114 @@
+# DNS Resolver & Sinkhole on a Raspberry Pi
+
+A self-hosted recursive DNS resolver built on a Raspberry Pi 4 (4GB), with live query logging, ad/tracker blocking, and a real-time web dashboard. Built as a portfolio project to demonstrate Linux networking, DNS internals, and a small end-to-end data pipeline.
+
+---
+
+## What it does
+
+- Resolves DNS queries recursively — walking the full chain from root servers down to authoritative nameservers, rather than forwarding to a third-party resolver like 8.8.8.8
+- Logs every query it handles (timestamp, client IP, domain, query type) into a SQLite database
+- Blocks ~99,000 known ad, tracking, and malware domains using a merged public blocklist, returning NXDOMAIN instead of a real IP
+- Serves a live web dashboard showing total query volume, top domains, top clients, a queries-over-time chart, and a recent-activity feed
+
+---
+
+## Architecture
+
+```
+ Client device (laptop/phone)
+        │  DNS query
+        ▼
+ Raspberry Pi 4 ── Unbound (recursive resolver + blocklist)
+        │  logs every query
+        ▼
+   Unbound log file
+        │  tailed & parsed
+        ▼
+   Python logger (systemd service)
+        │  writes structured rows
+        ▼
+   SQLite database
+        │  queried on request
+        ▼
+   Flask dashboard (web UI)
+```
+
+Both the resolver (Unbound) and the logger (Python script) run as `systemd`-managed services, starting automatically on boot and restarting on failure — verified by a full power-cycle test.
+
+---
+
+## Stack
+
+| Component | Tool |
+|---|---|
+| OS | Raspberry Pi OS Lite (64-bit) |
+| DNS resolver | Unbound |
+| Blocklist source | [StevenBlack/hosts](https://github.com/StevenBlack/hosts) |
+| Logging pipeline | Python 3 + regex log parser |
+| Database | SQLite |
+| Dashboard | Flask + Jinja2 templates + Chart.js |
+| Process management | systemd |
+
+---
+
+## How it was built
+
+### Phase 1 — Recursive resolver
+Installed Unbound and configured it to listen on the LAN interface, restricted to local network ranges via `access-control`. Verified resolution both locally on the Pi and from a separate device on the network using `dig`.
+
+### Phase 2 — Proving genuine recursion
+Used `dig +trace` to manually walk the resolution chain for `example.com` — root servers → `.com` TLD servers → authoritative servers (Cloudflare, in this case) → final answer. Confirmed no `forward-zone` was configured, meaning Unbound performs real recursive lookups rather than relying on an upstream resolver.
+
+```
+;; Received 1125 bytes from 192.168.8.1#53(192.168.8.1) in 16 ms      # bootstrapping root list
+;; Received 1199 bytes from i.root-servers.net in 44 ms               # root -> .com TLD
+;; Received 506 bytes from j.gtld-servers.net in 28 ms                # .com TLD -> authoritative
+;; Received 179 bytes from hera.ns.cloudflare.com in 12 ms            # final answer
+```
+
+### Phase 3 — Query logging
+Enabled `log-queries: yes` in Unbound's config. Wrote a Python script that tails the log file, parses each line with a regex, and inserts structured rows (timestamp, client IP, domain, query type) into a SQLite database. Wrapped the script as a systemd service (`dns-logger.service`) so it runs continuously and restarts automatically. Used a scoped `NOPASSWD` sudoers rule limited to the exact `tail` command needed, rather than broad passwordless sudo access.
+
+### Phase 4 — Blocking (sinkhole)
+Downloaded the StevenBlack merged hosts blocklist (~99,000 domains) and wrote a script to convert it into Unbound's `local-zone ... always_nxdomain` config format. Verified blocked domains return `NXDOMAIN` instantly (served from memory, no network lookup) while normal domains continue to resolve correctly.
+
+### Phase 5 — Dashboard
+Built a Flask app reading from the SQLite database, rendering total query count, a queries-over-time line chart (Chart.js, bucketed by minute), top 10 queried domains, top 10 clients by query volume, and a live feed of the 20 most recent queries. The page auto-refreshes every 10 seconds.
+
+---
+
+## Verification & testing
+
+- Confirmed both `unbound.service` and `dns-logger.service` survive a full reboot and come back `active (running)` with no manual steps
+- Confirmed blocked domains (e.g. `doubleclick.net`) return `NXDOMAIN`, while normal domains (e.g. `wikipedia.org`) resolve correctly
+- Confirmed queries from a separate device (laptop) are correctly logged with the client's real IP
+- Generated burst traffic across multiple domains to confirm the dashboard's time-series chart reflects real query spikes
+
+---
+
+## What I learned
+
+- The practical difference between recursive, forwarding, and stub DNS resolvers
+- How DNS resolution actually works end-to-end, from root servers to authoritative answers, including how caching and TTLs affect repeat query speed
+- Running and managing background services with systemd, including scoped `NOPASSWD` sudo access for a service that needs narrow elevated permissions
+- Building a small but complete data pipeline: raw log → parser → structured database → dashboard
+- Limitations of hosts-file-style domain blocking (e.g. CNAME cloaking) and why more advanced tools like Pi-hole have added detection for it
+
+---
+
+## Scope notes
+
+This was built as a portfolio demonstration, not a production home DNS server. Notably:
+- DNS is set manually per-device (client-side), not pushed network-wide via the router's DHCP settings — this was a deliberate choice to sidestep ISP router restrictions on custom DNS options and keep the project fully reproducible on any network
+- No DNSSEC validation or DNS-over-HTTPS implemented
+
+---
+
+## Possible next steps
+
+- Add DNSSEC validation in Unbound to verify the cryptographic trust chain
+- Add DNS-over-HTTPS (DoH) for encrypted upstream queries
+- Detect CNAME-cloaked trackers that slip past hosts-file-based blocking
+- Push the resolver network-wide via router DHCP settings (router-dependent)
+- Route the [WireGuard VPN gateway](../vpn-gateway/README.md)'s remote clients through this resolver, so ad-blocking applies while connected remotely

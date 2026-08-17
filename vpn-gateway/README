@@ -1,0 +1,93 @@
+# WireGuard VPN Gateway on a Raspberry Pi
+
+A self-hosted WireGuard VPN gateway built on a Raspberry Pi 4 (4GB), allowing devices to establish an encrypted tunnel back to the home network. Built as a portfolio project to demonstrate VPN tunneling, Linux routing/NAT, and basic firewall hardening.
+
+---
+
+## What it does
+
+- Runs a WireGuard VPN server on the Pi, issuing each client a private tunnel IP
+- Routes and NATs traffic between the VPN tunnel and the home LAN using `iptables` masquerading
+- Authenticates clients via public/private keypairs (no passwords)
+- Restricts the Pi's exposed surface to only SSH and the WireGuard port using `ufw`
+- Verified to survive a full reboot with no manual intervention
+
+---
+
+## Architecture
+
+```
+ Laptop (WireGuard client)
+        │  encrypted tunnel, 10.0.0.2
+        ▼
+ Raspberry Pi 4 ── WireGuard server, 10.0.0.1
+        │  iptables NAT/forwarding
+        ▼
+ Home LAN (192.168.8.0/24)
+```
+
+WireGuard runs as a `systemd`-managed interface (`wg-quick@wg0`), starting automatically on boot. `ufw` restricts inbound access to SSH (22/tcp) and the WireGuard port (51820/udp) only — all other inbound traffic is denied by default.
+
+---
+
+## Stack
+
+| Component | Tool |
+|---|---|
+| OS | Raspberry Pi OS Lite (64-bit) |
+| VPN | WireGuard |
+| Routing / NAT | iptables |
+| Firewall | ufw |
+| Process management | systemd |
+
+---
+
+## How it was built
+
+### Phase 1 — Install and configure WireGuard
+Installed WireGuard and generated a public/private keypair for the Pi. Enabled kernel-level IP forwarding (`net.ipv4.ip_forward=1`) so the Pi can route traffic between the VPN tunnel and the home network, not just terminate the connection. Created the server config (`/etc/wireguard/wg0.conf`) defining the Pi's VPN-internal address (`10.0.0.1/24`), listening port (`51820`), and NAT rules via `iptables` `PostUp`/`PostDown` hooks. Brought the interface up with `wg-quick` and enabled it as a systemd service so it starts on boot.
+
+### Phase 3 — Client setup and connection
+Generated a separate keypair for the laptop client and registered it as a peer on the Pi's config, assigning it a fixed tunnel IP (`10.0.0.2/32`). Built a matching client config pointing at the Pi's local network address, using split tunneling (`AllowedIPs = 10.0.0.0/24`) so only VPN-subnet traffic routes through the tunnel. Verified the tunnel with a sustained ping test (27/27 packets, 0% loss) and confirmed real traffic by SSHing into the Pi over its VPN IP rather than its regular LAN IP.
+
+### Phase 5 — Hardening
+Installed `ufw` and set a default-deny policy on inbound traffic, explicitly allowing only SSH and the WireGuard UDP port. Confirmed both SSH and the VPN tunnel continued working normally after the firewall was enabled, and confirmed WireGuard and the firewall rules both survive a full reboot without manual intervention.
+
+---
+
+## Verification & testing
+
+- Confirmed `wg-quick@wg0` is enabled and starts automatically on boot
+- Sustained ping test from client to server over the tunnel: 0% packet loss
+- Confirmed the tunnel carries real application traffic by SSHing into the Pi via its VPN-internal IP (`10.0.0.1`), not just ICMP
+- Confirmed `sudo wg show` reports a live handshake and data transfer between peers
+- Confirmed `ufw` blocks all inbound traffic except SSH and WireGuard, without breaking either
+
+---
+
+## What I learned
+
+- How WireGuard's keypair-based peer model differs from traditional username/password VPNs
+- The role of NAT masquerading (`iptables -t nat -A POSTROUTING ... MASQUERADE`) in letting VPN clients reach a LAN they're not physically connected to
+- The difference between split tunneling and full tunneling, and the latency/security tradeoffs of each
+- Basic firewall hardening with `ufw`, including verifying rule changes don't break the services you actually need
+- Debugging real config issues in the process: missing `iptables` package, a literal placeholder left in a config file, and a process-substitution quirk with `wg syncconf` that a clean `wg-quick down/up` cycle resolved
+
+---
+
+## Scope notes
+
+This was built as a portfolio demonstration, not a production remote-access VPN. Notably:
+- **Port forwarding was intentionally skipped.** The client config points at the Pi's local network address, meaning the VPN currently only works when the client is already on the same home network as the Pi — it does not yet provide access from outside the home network.
+- No dynamic DNS (DDNS) was configured, since it's only needed once external access (via port forwarding) is added.
+- Split tunneling is used by default; full tunneling was considered and documented as a tradeoff but not implemented.
+
+---
+
+## Possible next steps
+
+- Configure router port forwarding (UDP 51820) to enable genuine remote access from outside the home network
+- Add dynamic DNS (e.g. DuckDNS) so the client config survives home IP changes
+- Add a mobile client (WireGuard app) alongside the laptop client
+- Evaluate full-tunnel mode (`AllowedIPs = 0.0.0.0/0`) for use on untrusted public networks
+- Combine with the DNS sinkhole project — route VPN clients' DNS queries through the existing Unbound resolver for ad-blocking while connected remotely

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>DNS Sinkhole Dashboard</title>
+    <meta http-equiv="refresh" content="10">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: sans-serif; background: #111; color: #eee; margin: 2rem; }
+        h1 { color: #4ade80; }
+        h2 { color: #93c5fd; margin-top: 2rem; }
+        table { border-collapse: collapse; width: 100%; margin-top: 0.5rem; }
+        th, td { border: 1px solid #333; padding: 0.5rem 1rem; text-align: left; }
+        th { background: #1f2937; }
+        .stat { font-size: 2rem; color: #4ade80; }
+    </style>
+</head>
+<body>
+    <h1>DNS Sinkhole Dashboard</h1>
+    <p class="stat">{{ total_queries }} total queries logged</p>
+
+    <h2>Queries Over Time</h2>
+    <canvas id="queryChart" height="80"></canvas>
+
+    <script>
+        const labels = {{ queries_over_time | map(attribute='minute') | list | tojson }};
+        const data = {{ queries_over_time | map(attribute='count') | list | tojson }};
+
+        new Chart(document.getElementById('queryChart'), {
+            type: 'line',
+            data: {
+                labels: labels,
+                datasets: [{
+                    label: 'Queries per minute',
+                    data: data,
+                    borderColor: '#4ade80',
+                    backgroundColor: 'rgba(74, 222, 128, 0.1)',
+                    fill: true,
+                    tension: 0.3,
+                    pointRadius: 3
+                }]
+            },
+            options: {
+                scales: {
+                    x: { ticks: { color: '#aaa' }, grid: { color: '#333' } },
+                    y: { ticks: { color: '#aaa' }, grid: { color: '#333' }, beginAtZero: true }
+                },
+                plugins: {
+                    legend: { labels: { color: '#eee' } }
+                }
+            }
+        });
+    </script>
+
+    <h2>Top Domains</h2>
+    <table>
+        <tr><th>Domain</th><th>Count</th></tr>
+        {% for row in top_domains %}
+        <tr><td>{{ row.domain }}</td><td>{{ row.count }}</td></tr>
+        {% endfor %}
+    </table>
+
+    <h2>Top Clients</h2>
+    <table>
+        <tr><th>Client IP</th><th>Count</th></tr>
+        {% for row in top_clients %}
+        <tr><td>{{ row.client_ip }}</td><td>{{ row.count }}</td></tr>
+        {% endfor %}
+    </table>
+
+    <h2>Recent Queries</h2>
+    <table>
+        <tr><th>Timestamp</th><th>Client</th><th>Domain</th><th>Type</th></tr>
+        {% for row in recent_queries %}
+        <tr><td>{{ row.timestamp }}</td><td>{{ row.client_ip }}</td><td>{{ row.domain }}</td><td>{{ row.query_type }}</td></tr>
+        {% endfor %}
+    </table>
+
+    <p style="color:#666; margin-top:2rem;">Auto-refreshes every 10 seconds</p>
+</body>
+</html>

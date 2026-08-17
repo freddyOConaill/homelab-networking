@@ -1,0 +1,14 @@
+[Unit]
+Description=DNS Query Logger - tails Unbound log into SQLite
+After=network.target unbound.service
+Requires=unbound.service
+
+[Service]
+Type=simple
+User=fred
+ExecStart=/usr/bin/python3 /home/fred/log_to_db.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
